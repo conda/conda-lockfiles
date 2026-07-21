@@ -25,6 +25,7 @@ requirements:
   run:
     - python >=3.11
     - conda >=26.3.0
+    - packaging >=23.0
     - pydantic >=2,<3
     - ruamel.yaml
 
