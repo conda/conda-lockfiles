@@ -273,7 +273,7 @@ def conda_lock_v1_to_conda_env(
             if channel := channel_for_package_url(pkg.url, channel_urls):
                 overrides["channel"] = channel
                 if not fetch:
-                    overrides.update(build="pypi_0", subdir="noarch")
+                    overrides.update(build="py3_none_any_0", subdir="noarch")
             explicit_packages[pkg.url] = overrides
         else:
             # Map conda-lock v1 package type to conda package type
