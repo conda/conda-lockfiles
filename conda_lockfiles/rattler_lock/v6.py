@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated  # noqa: TCH003
+from urllib.parse import urlsplit
 
 from conda.base.context import context
 from conda.common.io import dashlist
@@ -24,11 +25,10 @@ from pydantic import (
 from ruamel.yaml import YAMLError
 from ruamel.yaml.parser import ParserError
 
-from .. import PYTHONHOSTED_URL_PREFIX
 from ..channel_for_package_url import channel_for_package_url
 from ..exceptions import CondaLockfilesParserError, CondaLockfilesValidationError
 from ..load_yaml import load_yaml
-from ..records_from_conda_urls import _records_for_export, records_from_conda_urls
+from ..records_from_conda_urls import records_from_conda_urls
 from ..validate_urls import validate_urls
 
 if TYPE_CHECKING:
@@ -106,7 +106,11 @@ class RattlerLockV6PackageReference(BaseModel):
 class RattlerLockV6Package(RattlerLockV6PackageReference):
     """Full package definition with metadata in the packages list."""
 
-    # Optional metadata fields
+    # Wheel URLs do not preserve their solved conda identity.
+    name: str | None = None
+    version: str | None = None
+    build: str | None = None
+    subdir: str | None = None
     build_number: int | None = None
     sha256: str | None = None
     md5: str | None = None
@@ -182,11 +186,19 @@ def _record_to_package(record: PackageRecord) -> RattlerLockV6Package:
     """
     # Build kwargs for RattlerLockV6Package constructor
     kwargs = {"conda": record.url, "build_number": record.build_number}
+    if urlsplit(record.url).path.endswith(".whl"):
+        kwargs.update(
+            name=record.name,
+            version=record.version,
+            build=record.build,
+            # A platform wheel may serve multiple targets, such as universal2.
+            subdir="noarch" if record.subdir == "noarch" else None,
+        )
 
     # Add optional metadata fields that rattler_lock includes in v6 lockfiles
     # https://github.com/conda/rattler/blob/rattler_lock-v0.23.5/crates/rattler_lock/src/parse/models/v6/conda_package_data.rs#L46
     fields = [
-        # channel, subdir, name, build and version can be determined from the URL
+        # Conda archive identity can be determined from the URL.
         "sha256",
         "md5",
         "depends",
@@ -308,12 +320,16 @@ def _rattler_lock_v6_to_conda_env(
     packages_by_key = {
         (package.package_type, package.url): package for package in lockfile.packages
     }
+    exclude_fields = {"conda", "pypi"}
+    if fetch:
+        # Fetching retains the archive's identity, as before these fields existed.
+        exclude_fields.update(("name", "version", "build", "subdir"))
     for ref in environment.packages.get(platform, ()):
         # Group by manager
         if ref.conda:
             pkg = packages_by_key[(ref.package_type, ref.url)]
             overrides = pkg.model_dump(
-                exclude={"conda", "pypi"},
+                exclude=exclude_fields,
                 exclude_none=True,
             )
             if channel := channel_for_package_url(ref.url, channel_urls):
@@ -327,10 +343,11 @@ def _rattler_lock_v6_to_conda_env(
                 raise ValueError(f"Unknown package type: {ref.package_type}")
             external_packages.setdefault(key, []).append(ref.url)
 
-    records = (
-        records_from_conda_urls(explicit_packages, dry_run=context.dry_run)
-        if fetch
-        else _records_for_export(explicit_packages)
+    records = records_from_conda_urls(
+        explicit_packages,
+        dry_run=context.dry_run,
+        metadata_only=not fetch,
+        platform=platform,
     )
     return Environment(
         prefix=context.target_prefix,
@@ -453,7 +470,6 @@ class RattlerLockV6Loader(EnvironmentSpecBase):
             )
         if format_name in (FORMAT, *ALIASES):
             export = multiplatform_export
-            to_conda_lock = False
         else:
             from ..conda_lock import v1 as conda_lock_v1
 
@@ -462,15 +478,6 @@ class RattlerLockV6Loader(EnvironmentSpecBase):
                     f"Unsupported lockfile transcode format: {format_name}"
                 )
             export = conda_lock_v1.multiplatform_export
-            to_conda_lock = True
-        if to_conda_lock and any(
-            reference.conda and reference.url.startswith(PYTHONHOSTED_URL_PREFIX)
-            for reference in references
-        ):
-            raise CondaValueError(
-                "Cannot transcode conda-pypi wheel records from rattler-lock-v6 "
-                "to conda-lock-v1 without package metadata."
-            )
         envs = [
             _rattler_lock_v6_to_conda_env(
                 self._model,

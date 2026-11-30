@@ -494,12 +494,16 @@ def test_rattler_package_reference_requires_one_manager(values) -> None:
 @pytest.mark.parametrize(
     "target_format",
     [
-        pytest.param(conda_lock_v1.FORMAT, id="canonical"),
-        pytest.param(conda_lock_v1.ALIASES[0], id="alias"),
+        pytest.param(conda_lock_v1.FORMAT, id="conda-lock-v1"),
+        pytest.param(conda_lock_v1.ALIASES[0], id="conda-lock-alias"),
+        pytest.param(rattler_lock_v6.FORMAT, id="rattler-lock-v6"),
     ],
 )
-def test_rattler_lock_v6_rejects_unrecoverable_conda_pypi_identity(
-    target_format,
+@pytest.mark.parametrize(
+    "url", [PYTHONHOSTED_WHEEL_URL, LOCAL_WHEEL_URL], ids=["pythonhosted", "local"]
+)
+def test_rattler_lock_v6_rejects_unrecoverable_wheel_identity(
+    target_format, url
 ) -> None:
     lockfile = rattler_lock_v6.RattlerLockV6(
         environments={
@@ -507,18 +511,44 @@ def test_rattler_lock_v6_rejects_unrecoverable_conda_pypi_identity(
                 channels=[rattler_lock_v6.RattlerLockV6Channel(url="conda-pypi")],
                 packages={
                     "osx-arm64": [
-                        rattler_lock_v6.RattlerLockV6PackageReference(
-                            conda=PYTHONHOSTED_WHEEL_URL
-                        )
+                        rattler_lock_v6.RattlerLockV6PackageReference(conda=url)
                     ]
                 },
             )
         },
-        packages=[rattler_lock_v6.RattlerLockV6Package(conda=PYTHONHOSTED_WHEEL_URL)],
+        packages=[rattler_lock_v6.RattlerLockV6Package(conda=url)],
     )
     loader = rattler_lock_v6.RattlerLockV6Loader("unused")
     loader._model = lockfile
-    with pytest.raises(CondaValueError, match="without package metadata"):
+    with pytest.raises(CondaValueError, match="identity metadata"):
+        loader.transcode(("osx-arm64",), format_name=target_format)
+
+
+@pytest.mark.parametrize(
+    "target_format", [conda_lock_v1.FORMAT, rattler_lock_v6.FORMAT]
+)
+@pytest.mark.parametrize(
+    "url", [PYTHONHOSTED_WHEEL_URL, LOCAL_WHEEL_URL], ids=["pythonhosted", "local"]
+)
+def test_conda_lock_v1_rejects_unrecoverable_wheel_build(target_format, url) -> None:
+    lockfile = conda_lock_v1.CondaLockV1(
+        metadata=conda_lock_v1.CondaLockV1Metadata(
+            channels=[conda_lock_v1.CondaLockV1Channel(url="conda-pypi")],
+            platforms=["osx-arm64"],
+        ),
+        package=[
+            conda_lock_v1.CondaLockV1Package(
+                name="mapped-name",
+                version="1.0",
+                manager="conda",
+                platform="osx-arm64",
+                url=url,
+            )
+        ],
+    )
+    loader = conda_lock_v1.CondaLockV1Loader("unused")
+    loader._model = lockfile
+    with pytest.raises(CondaValueError, match="identity metadata"):
         loader.transcode(("osx-arm64",), format_name=target_format)
 
 

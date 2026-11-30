@@ -24,7 +24,7 @@ from .. import __version__
 from ..channel_for_package_url import channel_for_package_url
 from ..exceptions import CondaLockfilesParserError, CondaLockfilesValidationError
 from ..load_yaml import load_yaml
-from ..records_from_conda_urls import _records_for_export, records_from_conda_urls
+from ..records_from_conda_urls import records_from_conda_urls
 from ..validate_urls import validate_urls
 
 if TYPE_CHECKING:
@@ -290,10 +290,11 @@ def _conda_lock_v1_to_conda_env(
                 raise ValueError(f"Unknown package type: {pkg.manager}")
             external_packages.setdefault(key, []).append(pkg.url)
 
-    records = (
-        records_from_conda_urls(explicit_packages, dry_run=context.dry_run)
-        if fetch
-        else _records_for_export(explicit_packages)
+    records = records_from_conda_urls(
+        explicit_packages,
+        dry_run=context.dry_run,
+        metadata_only=not fetch,
+        platform=platform,
     )
     return Environment(
         prefix=context.target_prefix,
