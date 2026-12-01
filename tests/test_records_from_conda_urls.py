@@ -26,6 +26,7 @@ def wheel_metadata() -> dict[str, Any]:
         "name": "airflow",
         "version": "2.10.0",
         "build": "solved_build_7",
+        "build_number": 7,
         "subdir": "noarch",
         "channel": "conda-pypi",
         "depends": ["python >=3.11"],
@@ -100,9 +101,7 @@ def test_metadata_only_archive_identity(
     assert metadata == original
 
 
-@pytest.mark.parametrize(
-    "build_number", [pytest.param(0, id="zero"), 7, pytest.param(None, id="omitted")]
-)
+@pytest.mark.parametrize("build_number", [pytest.param(0, id="zero"), 7])
 @pytest.mark.parametrize(
     "filename,subdir",
     [
@@ -119,12 +118,11 @@ def test_metadata_only_wheel_preserves_solved_identity(
     wheel_metadata: dict[str, Any],
     filename: str,
     subdir: str,
-    build_number: int | None,
+    build_number: int,
 ) -> None:
     url = WHEEL_URL.rsplit("/", 1)[0] + "/" + filename
     wheel_metadata["subdir"] = subdir
-    if build_number is not None:
-        wheel_metadata["build_number"] = build_number
+    wheel_metadata["build_number"] = build_number
     original = wheel_metadata.copy()
 
     (record,) = records_from_conda_urls({url: wheel_metadata}, metadata_only=True)
@@ -132,7 +130,7 @@ def test_metadata_only_wheel_preserves_solved_identity(
     assert record.name == "airflow"
     assert record.version == "2.10.0"
     assert record.build == "solved_build_7"
-    assert record.build_number == (0 if build_number is None else build_number)
+    assert record.build_number == build_number
     assert record.channel.canonical_name == "conda-pypi"
     assert record.subdir == subdir
     assert record.fn == filename
@@ -141,6 +139,22 @@ def test_metadata_only_wheel_preserves_solved_identity(
     assert record.md5 == "0123456789abcdef0123456789abcdef"
     assert record.sha256 == "a" * 64
     assert wheel_metadata == original
+
+
+@pytest.mark.parametrize("present", [False, True], ids=["missing", "null"])
+@pytest.mark.usefixtures("reject_package_access")
+def test_metadata_only_wheel_requires_build_number(
+    wheel_metadata: dict[str, Any], present: bool
+) -> None:
+    if present:
+        wheel_metadata["build_number"] = None
+    else:
+        del wheel_metadata["build_number"]
+
+    with pytest.raises(
+        CondaValueError, match="missing build_number metadata.*Regenerate the lockfile"
+    ):
+        records_from_conda_urls({WHEEL_URL: wheel_metadata}, metadata_only=True)
 
 
 @pytest.mark.usefixtures("reject_package_access")

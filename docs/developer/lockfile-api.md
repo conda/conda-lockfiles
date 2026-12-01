@@ -32,13 +32,13 @@ assert MatchSpec("conda-pypi::example=1.2=py3_none_any_0").match(record)
 
 The existing positional arguments remain supported. In metadata-only mode, `dry_run` and `download_only` have no effect and the function produces no console output.
 
-Conda archive URLs supply their name, version, build and subdir. Embedded identity fields must agree with the URL. Wheels require an explicit solved conda `name`, `version` and `build`, since a wheel filename cannot recover conda name mappings or build strings. Missing wheel identity raises `CondaValueError` with a request to regenerate the lockfile.
+Conda archive URLs supply their name, version, build and subdir. Embedded identity fields must agree with the URL. Wheels require an explicit solved conda `name`, `version`, `build` and `build_number`, since a wheel filename cannot recover conda name mappings, build strings or build numbers. Missing wheel identity, including an absent or null `build_number`, raises `CondaValueError` with a request to regenerate the lockfile.
 
 Supply a wheel's `subdir` in its metadata, or pass the selected conda `platform`. An explicit `noarch` value is retained. For a wheel shared across multiple target platforms, omit its platform-specific `subdir` from the shared metadata and pass each selected platform separately. A named workspace target must first be resolved to its conda subdir by the caller.
 
 Include the declared channel in the metadata to preserve channel-specific matching. Format converters already resolve wheel channels using `channel_for_package_url()`. Consumers working directly with URL mappings can use that same function to obtain the channel override.
 
-Explicit build numbers, including zero, are retained. When absent, conda archive build numbers are inferred from the URL and wheel build numbers default to zero. Hashes, dependencies and other supplied package fields are retained. Conflicting identity metadata and unsafe wheel identity fields are rejected.
+Explicit build numbers, including zero, are retained. Conda archive build numbers are inferred from the URL when absent. Hashes, dependencies and other supplied package fields are retained. Conflicting identity metadata and unsafe wheel identity fields are rejected.
 
 These records may lack archive metadata needed for installation. Use the default fetching mode, or a loader's `env` or `env_for()`, when preparing an installation. Metadata-only reconstruction does not verify package contents against the supplied hashes.
 

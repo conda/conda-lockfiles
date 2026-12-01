@@ -502,8 +502,19 @@ def test_rattler_package_reference_requires_one_manager(values) -> None:
 @pytest.mark.parametrize(
     "url", [PYTHONHOSTED_WHEEL_URL, LOCAL_WHEEL_URL], ids=["pythonhosted", "local"]
 )
+@pytest.mark.parametrize(
+    "metadata,error",
+    [
+        ({}, "identity metadata"),
+        (
+            {"name": "mapped-name", "version": "1.0", "build": "solved_build_7"},
+            "build_number metadata",
+        ),
+    ],
+    ids=["missing-identity", "missing-build-number"],
+)
 def test_rattler_lock_v6_rejects_unrecoverable_wheel_identity(
-    target_format, url
+    target_format, url, metadata, error
 ) -> None:
     lockfile = rattler_lock_v6.RattlerLockV6(
         environments={
@@ -516,11 +527,11 @@ def test_rattler_lock_v6_rejects_unrecoverable_wheel_identity(
                 },
             )
         },
-        packages=[rattler_lock_v6.RattlerLockV6Package(conda=url)],
+        packages=[rattler_lock_v6.RattlerLockV6Package(conda=url, **metadata)],
     )
     loader = rattler_lock_v6.RattlerLockV6Loader("unused")
     loader._model = lockfile
-    with pytest.raises(CondaValueError, match="identity metadata"):
+    with pytest.raises(CondaValueError, match=error):
         loader.transcode(("osx-arm64",), format_name=target_format)
 
 

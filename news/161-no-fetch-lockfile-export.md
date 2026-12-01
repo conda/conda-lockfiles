@@ -7,4 +7,4 @@
 
 * Validate rattler package references against metadata with the same package-manager type. (#161)
 * Accept the standard `manager: pip` value in conda-lock v1 files. (#161)
-* Preserve embedded build numbers, including zero, during transcoding. (#161)
+* Preserve embedded build numbers, including zero, during transcoding. Metadata-only wheel reconstruction requires lockfile regeneration when build numbers are missing. (#161)

@@ -56,8 +56,8 @@ def records_from_conda_urls(
     inspection and transcoding. They may lack metadata needed for installation.
     Fetch-related *dry_run* and *download_only* flags have no effect in this mode.
 
-    Wheels require their solved conda name, version and build in the metadata.
-    Their subdir must be supplied in the metadata or as the target *platform*.
+    Wheels require their solved conda name, version, build and build number in
+    the metadata. Their subdir must be supplied there or as the target *platform*.
     A supplied ``noarch`` subdir takes precedence over the target platform.
     """
     if metadata_only:
@@ -152,7 +152,12 @@ def _records_from_metadata(
                     )
                 fields.update(subdir=subdir, fn=filename)
                 channel = metadata.get("channel") or Channel(url)
-                build_number = 0
+                build_number = metadata.get("build_number")
+                if build_number is None:
+                    raise ValueError(
+                        "Wheel package is missing build_number metadata. "
+                        "Regenerate the lockfile"
+                    )
             else:
                 dist = Dist(url)
                 fields = {
