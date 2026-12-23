@@ -50,5 +50,6 @@ motivation
 :hidden:
 
 developer/contributing
+developer/lockfile-api
 developer/maintaining
 ```
