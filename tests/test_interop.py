@@ -22,8 +22,8 @@ from conda_lockfiles.rattler_lock import v6 as rattler_lock_v6
 from conda_lockfiles.rattler_lock import v7 as rattler_lock_v7
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
-    from typing import Callable
 
     from conda.testing.fixtures import (
         CondaCLIFixture,
