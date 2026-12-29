@@ -28,10 +28,11 @@ def conda_environment_specifiers() -> Iterable[CondaLockfilesEnvironmentSpecifie
         description="Multi-platform lockfile format with exact package versions",
         environment_format=EnvironmentFormat.lockfile,
     )
+    # conda refuses a filename that two specifiers share, so v6 and v7 leave out
+    # default_filenames and conda checks the contents instead.
     yield CondaLockfilesEnvironmentSpecifier(
         name=rattler_lock_v6.FORMAT,
         aliases=rattler_lock_v6.ALIASES,
-        default_filenames=rattler_lock_v6.DEFAULT_FILENAMES,
         environment_spec=rattler_lock_v6.RattlerLockV6Loader,
         description="Rattler-based lockfile format from pixi",
         environment_format=EnvironmentFormat.lockfile,
@@ -39,7 +40,6 @@ def conda_environment_specifiers() -> Iterable[CondaLockfilesEnvironmentSpecifie
     yield CondaLockfilesEnvironmentSpecifier(
         name=rattler_lock_v7.FORMAT,
         aliases=rattler_lock_v7.ALIASES,
-        default_filenames=rattler_lock_v7.DEFAULT_FILENAMES,
         environment_spec=rattler_lock_v7.RattlerLockV7Loader,
         description="Rattler-based lockfile format from pixi (v7)",
         environment_format=EnvironmentFormat.lockfile,

@@ -61,8 +61,10 @@ flip release.
 When shipping a new format version (overlap release):
 
 - Register it under its canonical name in `conda_lockfiles/plugin.py`.
-- Set `default_filenames` to match the previous canonical version
-  (`pixi.lock` stays `pixi.lock`).
+- Set the exporter's `default_filenames` to match the previous
+  canonical version (`pixi.lock` stays `pixi.lock`). Leave it out of
+  both specifiers, because conda refuses a filename that two of them
+  share.
 - Leave the unversioned alias pointing at the previous canonical name.
 - When alias resolution picks the unversioned alias, raise
   `PendingDeprecationWarning` with wording that names the binding

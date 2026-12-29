@@ -9,9 +9,12 @@ from zipfile import ZipFile
 import pytest
 from conda.base.context import context
 from conda.core.package_cache_data import PackageCacheData
+from conda.plugins import environment_specifiers
 from conda.plugins.types import EnvironmentFormat
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from conda.plugins.manager import CondaPluginManager
     from pytest_mock import MockerFixture
 
@@ -284,6 +287,26 @@ def test_create_environment_from_rattler_lock_v7(
     assert pkg.md5 == "4222072737ccff51314b5ece9c7d6f5a"
     assert pkg.license == "ONLY_IN_LOCKFILE"
     assert pkg.size == 122968
+
+
+@pytest.mark.parametrize(
+    "directory,expected",
+    [
+        pytest.param(PIXI_V6_METADATA_DIR, rattler_lock_v6.FORMAT, id="v6"),
+        pytest.param(PIXI_V7_METADATA_DIR, rattler_lock_v7.FORMAT, id="v7"),
+    ],
+)
+def test_detect_pixi_lock_version(
+    plugin_manager: CondaPluginManager, directory: Path, expected: str
+) -> None:
+    # conda also asks its own formats when it checks the contents
+    plugin_manager.load_plugins(*environment_specifiers.plugins)
+
+    specifier = plugin_manager.detect_environment_specifier(
+        str(directory / rattler_lock_v6.PIXI_LOCK_FILE)
+    )
+
+    assert specifier.name == expected
 
 
 EXPECTED_PLATFORMS = ("linux-64", "osx-64", "osx-arm64", "win-64")

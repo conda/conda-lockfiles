@@ -73,7 +73,8 @@ that lands, users pass `--format rattler-lock-vN` alongside `--file
 pixi.lock` to disambiguate.
 
 On the read side, `conda create -f pixi.lock` dispatches on file
-contents. Each specifier's `can_handle()` rejects files it cannot
+contents, because the `rattler-lock` specifiers don't register a
+filename. Each specifier's `can_handle()` rejects files it cannot
 parse, so both plugins can coexist without manual disambiguation.
 
 `--file pixi.lock` without `--format` writes current-stable (whatever
