@@ -51,17 +51,20 @@ over two releases so the flip is never silent:
 Canonical names only participate in step 3. The unversioned alias
 (`pixi`, `conda-lock`) itself is never removed.
 
-The implementation of the warnings in steps 1 and 2 is tracked in
-[#133](https://github.com/conda-incubator/conda-lockfiles/issues/133)
-and will land alongside the first real format bump.
+The warning support for steps 1 and 2 lives in
+`conda_lockfiles.aliases`. Use `pending_alias_binding_warning()` during
+an overlap release and `flipped_alias_binding_warning()` during the
+flip release.
 
 ### Maintainer checklist
 
 When shipping a new format version (overlap release):
 
 - Register it under its canonical name in `conda_lockfiles/plugin.py`.
-- Set `default_filenames` to match the previous canonical version
-  (`pixi.lock` stays `pixi.lock`).
+- Set the exporter's `default_filenames` to match the previous
+  canonical version (`pixi.lock` stays `pixi.lock`). Leave it out of
+  both specifiers, because conda refuses a filename that two of them
+  share.
 - Leave the unversioned alias pointing at the previous canonical name.
 - When alias resolution picks the unversioned alias, raise
   `PendingDeprecationWarning` with wording that names the binding
