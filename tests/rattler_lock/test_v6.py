@@ -5,22 +5,26 @@ from typing import TYPE_CHECKING
 
 import pytest
 from conda.base.context import context, reset_context
+from conda.common.serialize import yaml
 from conda.core.package_cache_data import PackageCacheData, ProgressiveFetchExtract
 from conda.exceptions import CondaValueError
 from conda.models.environment import Environment, EnvironmentConfig
 from conda.models.records import PackageRecord
 
+from conda_lockfiles.conda_lock import v1 as conda_lock_v1
 from conda_lockfiles.exceptions import (
     CondaLockfilesParserError,
     EnvironmentExportNotSupported,
 )
 from conda_lockfiles.load_yaml import load_yaml
 from conda_lockfiles.rattler_lock.v6 import (
+    FORMAT,
     PIXI_LOCK_FILE,
     RattlerLockV6Loader,
     RattlerLockV6Package,
     multiplatform_export,
 )
+from conda_lockfiles.records_from_conda_urls import records_from_conda_urls
 
 from .. import (
     INVALID_LOCKFILES_DIR,
@@ -179,16 +183,36 @@ def test_can_handle_raises_validation_errors(tmp_path: Path) -> None:
         loader.can_handle()
 
 
-@pytest.mark.parametrize("build_number", [0, 7])
+@pytest.mark.parametrize(
+    "build_number", [pytest.param(0, id="zero"), 7, pytest.param(None, id="omitted")]
+)
+@pytest.mark.parametrize(
+    "identity_overrides",
+    [
+        pytest.param({}, id="archive-identity"),
+        pytest.param(
+            {
+                "name": "../../synthetic-escape",
+                "version": "2.0",
+                "build": "../synthetic-build",
+                "subdir": "win-64",
+            },
+            id="untrusted-lockfile-identity",
+        ),
+    ],
+)
 def test_build_number_round_trip_overrides_cached_record(
-    tmp_path: Path, monkeypatch, build_number: int
+    tmp_path: Path,
+    monkeypatch,
+    build_number: int | None,
+    identity_overrides: dict[str, str],
 ) -> None:
     channel = "https://example.test/channel"
     record = PackageRecord(
         name="probe",
         version="1.0",
         build="h0_0",
-        build_number=build_number,
+        build_number=build_number or 0,
         subdir="linux-64",
         channel=channel,
         url=f"{channel}/linux-64/probe-1.0-h0_0.conda",
@@ -199,15 +223,20 @@ def test_build_number_round_trip_overrides_cached_record(
         explicit_packages=[record],
     )
     path = tmp_path / PIXI_LOCK_FILE
-    path.write_text(multiplatform_export([environment]))
-    assert load_yaml(path)["packages"][0]["build_number"] == build_number
+    data = yaml.loads(multiplatform_export([environment]))
+    assert data["packages"][0]["build_number"] == record.build_number
+    if build_number is None:
+        del data["packages"][0]["build_number"]
+    data["packages"][0].update(identity_overrides)
+    path.write_text(yaml.dumps(data))
 
     cached = PackageRecord.from_objects(record, build_number=99)
     monkeypatch.setattr(ProgressiveFetchExtract, "execute", lambda self: None)
     monkeypatch.setattr(PackageCacheData, "query_all", lambda *args: iter([cached]))
     loaded = RattlerLockV6Loader(path).env_for("linux-64").explicit_packages[0]
-    assert loaded.build_number == build_number
-    assert loaded.build == "h0_0"
+    assert loaded.build_number == (99 if build_number is None else build_number)
+    for field in ("name", "version", "build", "subdir", "fn"):
+        assert getattr(loaded, field) == getattr(cached, field)
 
 
 @pytest.mark.parametrize("package_type", ["conda", "pypi"])
@@ -215,3 +244,127 @@ def test_package_without_build_number_keeps_field_absent(package_type: str) -> N
     package = RattlerLockV6Package(**{package_type: "https://example.test/package"})
     assert package.build_number is None
     assert "build_number" not in package.model_dump(exclude_none=True)
+
+
+@pytest.fixture(
+    params=[
+        (
+            "example",
+            "example-1.0-py3-none-any.whl",
+            "py3_none_any_0",
+            0,
+            True,
+            ("linux-64",),
+        ),
+        (
+            "airflow",
+            "apache_airflow-1.0-py3-none-any.whl",
+            "py3_none_any_7",
+            7,
+            True,
+            ("linux-64",),
+        ),
+        (
+            "example",
+            "example-1.0-cp313-cp313-manylinux_2_17_x86_64.whl",
+            "cp313_cp313_manylinux_2_17_x86_64_7",
+            7,
+            False,
+            ("linux-64",),
+        ),
+        (
+            "example",
+            "example-1.0-cp313-cp313-macosx_11_0_universal2.whl",
+            "cp313_cp313_macosx_11_0_universal2_7",
+            7,
+            False,
+            ("osx-64", "osx-arm64"),
+        ),
+    ],
+    ids=["noarch", "mapped-name", "platform-wheel", "shared-universal2-url"],
+)
+def wheel_environments(request: pytest.FixtureRequest) -> list[Environment]:
+    name, filename, build, build_number, noarch, platforms = request.param
+    channel = "conda-pypi"
+    return [
+        Environment(
+            platform=platform,
+            config=EnvironmentConfig(channels=(channel,)),
+            explicit_packages=[
+                PackageRecord(
+                    name=name,
+                    version="1.0",
+                    build=build,
+                    build_number=build_number,
+                    subdir="noarch" if noarch else platform,
+                    channel=channel,
+                    fn=filename,
+                    url=f"https://files.pythonhosted.org/packages/ab/cd/{filename}",
+                    sha256="a" * 64,
+                    depends=["python >=3.13"],
+                )
+            ],
+        )
+        for platform in platforms
+    ]
+
+
+@pytest.mark.parametrize("target_format", [FORMAT, conda_lock_v1.FORMAT])
+def test_wheel_identity_survives_export_and_transcode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wheel_environments: list[Environment],
+    target_format: str,
+) -> None:
+    def reject_package_access(*args, **kwargs):
+        pytest.fail("Metadata conversion accessed the package cache")
+
+    monkeypatch.setattr(ProgressiveFetchExtract, "execute", reject_package_access)
+    monkeypatch.setattr(PackageCacheData, "query_all", reject_package_access)
+    data = yaml.loads(multiplatform_export(wheel_environments))
+    (metadata,) = data["packages"]
+    first = wheel_environments[0].explicit_packages[0]
+    assert metadata["name"] == first.name
+    assert metadata["version"] == first.version
+    assert metadata["build"] == first.build
+    assert metadata["build_number"] == first.build_number
+    assert metadata.get("subdir") == ("noarch" if first.subdir == "noarch" else None)
+
+    for environment in wheel_environments:
+        (original,) = environment.explicit_packages
+        (restored,) = records_from_conda_urls(
+            {original.url: {**metadata, "channel": original.channel}},
+            metadata_only=True,
+            platform=environment.platform,
+        )
+        for field in (
+            "name",
+            "version",
+            "build",
+            "build_number",
+            "subdir",
+            "fn",
+            "url",
+            "sha256",
+            "depends",
+            "channel",
+        ):
+            assert getattr(restored, field) == getattr(original, field)
+
+    path = tmp_path / PIXI_LOCK_FILE
+    path.write_text(yaml.dumps(data))
+    loader = RattlerLockV6Loader(path)
+    result = yaml.loads(
+        loader.transcode(
+            tuple(environment.platform for environment in wheel_environments),
+            format_name=target_format,
+        )
+    )
+    if target_format == FORMAT:
+        assert result == data
+    else:
+        assert len(result["package"]) == len(wheel_environments)
+        assert {package["name"] for package in result["package"]} == {first.name}
+        assert {package["version"] for package in result["package"]} == {first.version}
+        assert {package["url"] for package in result["package"]} == {first.url}
+    assert yaml.loads(path.read_text()) == data

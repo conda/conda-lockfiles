@@ -2,15 +2,26 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated  # noqa: TCH003
+from urllib.parse import urlsplit
 
 from conda.base.context import context
 from conda.common.io import dashlist
 from conda.common.serialize import yaml
 from conda.exceptions import CondaValueError
 from conda.models.channel import Channel
-from conda.models.environment import Environment, EnvironmentConfig
+from conda.models.environment import (
+    EXTERNAL_PACKAGES_PYPI_KEY,
+    Environment,
+    EnvironmentConfig,
+)
 from conda.plugins.types import EnvironmentSpecBase
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from ruamel.yaml import YAMLError
 from ruamel.yaml.parser import ParserError
 
@@ -48,7 +59,7 @@ DEFAULT_FILENAMES: Final = (PIXI_LOCK_FILE,)
 #: managers (as used in the environment)
 PACKAGE_TYPE_MAPPING: Final = {
     # "conda": "conda",  # processed as conda (explicit) packages
-    "pypi": "pypi",
+    "pypi": EXTERNAL_PACKAGES_PYPI_KEY,
 }
 
 
@@ -64,17 +75,12 @@ class RattlerLockV6PackageReference(BaseModel):
     conda: str | None = None
     pypi: str | None = None
 
-    @field_validator("conda", "pypi")
-    @classmethod
-    def check_at_least_one(cls, value, info):
-        """Ensure at least one package manager is specified."""
-        if not value and not info.data.get("conda") and not info.data.get("pypi"):
-            raise ValueError("Either 'conda' or 'pypi' must be specified")
-
-        if value and info.data.get("conda") and info.data.get("pypi"):
-            raise ValueError("Either 'conda' or 'pypi' must be specified, not both")
-
-        return value
+    @model_validator(mode="after")
+    def check_package_manager(self):
+        """Ensure exactly one package manager is specified."""
+        if bool(self.conda) == bool(self.pypi):
+            raise ValueError("Exactly one of 'conda' or 'pypi' must be specified")
+        return self
 
     # NOTE: properties are excluded from the model_dump() output
     @property
@@ -100,7 +106,11 @@ class RattlerLockV6PackageReference(BaseModel):
 class RattlerLockV6Package(RattlerLockV6PackageReference):
     """Full package definition with metadata in the packages list."""
 
-    # Optional metadata fields
+    # Wheel URLs do not preserve their solved conda identity.
+    name: str | None = None
+    version: str | None = None
+    build: str | None = None
+    subdir: str | None = None
     build_number: int | None = None
     sha256: str | None = None
     md5: str | None = None
@@ -149,6 +159,23 @@ class RattlerLockV6(BaseModel):
             raise ValueError("Lock file must contain a 'default' environment")
         return value
 
+    @model_validator(mode="after")
+    def check_package_references(self):
+        """Ensure package references have corresponding typed metadata."""
+        package_keys = {
+            (package.package_type, package.url) for package in self.packages
+        }
+        for name, environment in self.environments.items():
+            for platform, references in environment.packages.items():
+                for reference in references:
+                    if (reference.package_type, reference.url) not in package_keys:
+                        raise ValueError(
+                            f"{reference.package_type} package {reference.url!r} is "
+                            f"referenced by environment {name!r} for platform "
+                            f"{platform!r} but missing from the packages list."
+                        )
+        return self
+
 
 def _record_to_package(record: PackageRecord) -> RattlerLockV6Package:
     """
@@ -159,11 +186,19 @@ def _record_to_package(record: PackageRecord) -> RattlerLockV6Package:
     """
     # Build kwargs for RattlerLockV6Package constructor
     kwargs = {"conda": record.url, "build_number": record.build_number}
+    if urlsplit(record.url).path.endswith(".whl"):
+        kwargs.update(
+            name=record.name,
+            version=record.version,
+            build=record.build,
+            # A platform wheel may serve multiple targets, such as universal2.
+            subdir="noarch" if record.subdir == "noarch" else None,
+        )
 
     # Add optional metadata fields that rattler_lock includes in v6 lockfiles
     # https://github.com/conda/rattler/blob/rattler_lock-v0.23.5/crates/rattler_lock/src/parse/models/v6/conda_package_data.rs#L46
     fields = [
-        # channel, subdir, name, build and version can be determined from the URL
+        # Conda archive identity can be determined from the URL.
         "sha256",
         "md5",
         "depends",
@@ -256,6 +291,16 @@ def rattler_lock_v6_to_conda_env(
     :param platform: Platform to extract packages for
     :return: Conda Environment object
     """
+    return _rattler_lock_v6_to_conda_env(lockfile, name, platform, fetch=True)
+
+
+def _rattler_lock_v6_to_conda_env(
+    lockfile: RattlerLockV6,
+    name: str,
+    platform: str,
+    *,
+    fetch: bool,
+) -> Environment:
     # validate `name` and `platform` arguments
     if not (environment := lockfile.environments.get(name, None)):
         raise ValueError(
@@ -272,12 +317,19 @@ def rattler_lock_v6_to_conda_env(
     explicit_packages: dict[str, dict[str, Any]] = {}
     external_packages: dict[str, list[str]] = {}
     channel_urls = tuple(channel.url for channel in channels)
+    packages_by_key = {
+        (package.package_type, package.url): package for package in lockfile.packages
+    }
+    exclude_fields = {"conda", "pypi"}
+    if fetch:
+        # Fetching retains the archive's identity, as before these fields existed.
+        exclude_fields.update(("name", "version", "build", "subdir"))
     for ref in environment.packages.get(platform, ()):
         # Group by manager
         if ref.conda:
-            pkg = next(pkg for pkg in lockfile.packages if pkg.url == ref.url)
+            pkg = packages_by_key[(ref.package_type, ref.url)]
             overrides = pkg.model_dump(
-                exclude={"conda", "pypi"},
+                exclude=exclude_fields,
                 exclude_none=True,
             )
             if channel := channel_for_package_url(ref.url, channel_urls):
@@ -291,13 +343,17 @@ def rattler_lock_v6_to_conda_env(
                 raise ValueError(f"Unknown package type: {ref.package_type}")
             external_packages.setdefault(key, []).append(ref.url)
 
+    records = records_from_conda_urls(
+        explicit_packages,
+        dry_run=context.dry_run,
+        metadata_only=not fetch,
+        platform=platform,
+    )
     return Environment(
         prefix=context.target_prefix,
         platform=platform,
         config=config,
-        explicit_packages=records_from_conda_urls(
-            explicit_packages, dry_run=context.dry_run
-        ),
+        explicit_packages=records,
         external_packages=external_packages,
     )
 
@@ -380,3 +436,55 @@ class RattlerLockV6Loader(EnvironmentSpecBase):
                 f"Available platforms: {', '.join(self.available_platforms)}"
             )
         return rattler_lock_v6_to_conda_env(self._model, platform=platform)
+
+    def transcode(
+        self,
+        platforms: Iterable[str],
+        *,
+        format_name: str,
+    ) -> str:
+        """Render selected platforms without fetching package artifacts."""
+        requested = tuple(platforms)
+        if not requested:
+            raise CondaValueError("At least one platform is required for transcoding.")
+        missing = sorted(set(requested) - set(self.available_platforms))
+        if missing:
+            raise CondaValueError(
+                f"Platform(s) not in lockfile: {', '.join(missing)}. "
+                f"Available platforms: {', '.join(self.available_platforms)}"
+            )
+        if set(self._model.environments) != {"default"}:
+            raise CondaValueError(
+                "Cannot transcode a rattler-lock-v6 file with multiple environments "
+                "without losing lockfile data."
+            )
+        references = [
+            reference
+            for platform in requested
+            for reference in self._model.environments["default"].packages[platform]
+        ]
+        if any(reference.pypi for reference in references):
+            raise CondaValueError(
+                "Cannot transcode rattler-lock-v6 PyPI packages without losing "
+                "lockfile data."
+            )
+        if format_name in (FORMAT, *ALIASES):
+            export = multiplatform_export
+        else:
+            from ..conda_lock import v1 as conda_lock_v1
+
+            if format_name not in (conda_lock_v1.FORMAT, *conda_lock_v1.ALIASES):
+                raise CondaValueError(
+                    f"Unsupported lockfile transcode format: {format_name}"
+                )
+            export = conda_lock_v1.multiplatform_export
+        envs = [
+            _rattler_lock_v6_to_conda_env(
+                self._model,
+                "default",
+                platform,
+                fetch=False,
+            )
+            for platform in requested
+        ]
+        return export(envs)

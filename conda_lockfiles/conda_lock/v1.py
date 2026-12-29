@@ -9,7 +9,11 @@ from conda.base.context import context
 from conda.common.serialize import yaml
 from conda.exceptions import CondaValueError
 from conda.models.channel import Channel
-from conda.models.environment import Environment, EnvironmentConfig
+from conda.models.environment import (
+    EXTERNAL_PACKAGES_PYPI_KEY,
+    Environment,
+    EnvironmentConfig,
+)
 from conda.models.match_spec import MatchSpec
 from conda.plugins.types import EnvironmentSpecBase
 from pydantic import BaseModel, Field, ValidationError
@@ -52,7 +56,7 @@ TIMESTAMP: Final = "%Y-%m-%dT%H:%M:%SZ"
 #: managers (as used in the environment)
 PACKAGE_TYPE_MAPPING: Final = {
     # "conda": "conda",  # processed as conda (explicit) packages
-    "pip": "pypi",
+    "pip": EXTERNAL_PACKAGES_PYPI_KEY,
 }
 
 PIP_EXPORT_WARNING: Final = (
@@ -77,7 +81,7 @@ class CondaLockV1Package(BaseModel):
 
     name: str
     version: str
-    manager: Literal["conda", "pypi"]
+    manager: Literal["conda", "pip"]
     platform: str
     dependencies: Annotated[dict[str, str], Field(default_factory=dict)]
     url: str
@@ -225,6 +229,15 @@ def conda_lock_v1_to_conda_env(
     :param platform: Platform to extract packages for
     :return: Conda Environment object
     """
+    return _conda_lock_v1_to_conda_env(lockfile, platform, fetch=True)
+
+
+def _conda_lock_v1_to_conda_env(
+    lockfile: CondaLockV1,
+    platform: str,
+    *,
+    fetch: bool,
+) -> Environment:
     # Validate platform is available
     if platform not in lockfile.metadata.platforms:
         raise ValueError(
@@ -277,13 +290,17 @@ def conda_lock_v1_to_conda_env(
                 raise ValueError(f"Unknown package type: {pkg.manager}")
             external_packages.setdefault(key, []).append(pkg.url)
 
+    records = records_from_conda_urls(
+        explicit_packages,
+        dry_run=context.dry_run,
+        metadata_only=not fetch,
+        platform=platform,
+    )
     return Environment(
         prefix=context.target_prefix,
         platform=platform,
         config=config,
-        explicit_packages=records_from_conda_urls(
-            explicit_packages, dry_run=context.dry_run
-        ),
+        explicit_packages=records,
         external_packages=external_packages,
     )
 
@@ -362,3 +379,50 @@ class CondaLockV1Loader(EnvironmentSpecBase):
                 f"Available platforms: {', '.join(self.available_platforms)}"
             )
         return conda_lock_v1_to_conda_env(self._model, platform=platform)
+
+    def transcode(
+        self,
+        platforms: Iterable[str],
+        *,
+        format_name: str,
+    ) -> str:
+        """Render selected platforms without fetching package artifacts."""
+        requested = tuple(platforms)
+        if not requested:
+            raise CondaValueError("At least one platform is required for transcoding.")
+        missing = sorted(set(requested) - set(self.available_platforms))
+        if missing:
+            raise CondaValueError(
+                f"Platform(s) not in lockfile: {', '.join(missing)}. "
+                f"Available platforms: {', '.join(self.available_platforms)}"
+            )
+        unsupported = [
+            package
+            for package in self._model.package
+            if package.platform in requested
+            and (
+                package.manager != "conda"
+                or package.category != "main"
+                or package.optional
+            )
+        ]
+        if unsupported:
+            raise CondaValueError(
+                "Cannot transcode pip, optional, or non-main conda-lock-v1 "
+                "packages without losing lockfile data."
+            )
+        if format_name in (FORMAT, *ALIASES):
+            export = multiplatform_export
+        else:
+            from ..rattler_lock import v6 as rattler_lock_v6
+
+            if format_name not in (rattler_lock_v6.FORMAT, *rattler_lock_v6.ALIASES):
+                raise CondaValueError(
+                    f"Unsupported lockfile transcode format: {format_name}"
+                )
+            export = rattler_lock_v6.multiplatform_export
+        envs = [
+            _conda_lock_v1_to_conda_env(self._model, platform, fetch=False)
+            for platform in requested
+        ]
+        return export(envs)
